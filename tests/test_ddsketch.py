@@ -37,7 +37,6 @@ from tests.datasets import UniformSqrt
 from tests.datasets import UniformZoomIn
 from tests.datasets import UniformZoomOut
 
-
 TEST_QUANTILES = [0, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99, 0.999, 1]
 TEST_SIZES = [3, 5, 10, 100, 1000]
 DATASETS = [
@@ -77,7 +76,7 @@ class BaseTestDDSketches(six.with_metaclass(abc.ABCMeta)):
         size = data.size
         for quantile in TEST_QUANTILES:
             sketch_q = sketch.get_quantile_value(quantile)
-            data_q = data.quantile(quantile)
+            data_q = data.weighted_quantile(quantile)
             err = abs(sketch_q - data_q)
             assert err - eps * abs(data_q) <= 1e-15
         assert sketch.num_values == size
@@ -110,13 +109,82 @@ class BaseTestDDSketches(six.with_metaclass(abc.ABCMeta)):
             sketch.add(value, 1.1)
         sketch.add(100, 110.0)
 
-        data_median = 99
+        # Total weight: 100 * 1.1 + 110 = 220. The median target weight is
+        # 0.5 * 220 = 110, reached by the values 0..99 (cumulative 110), so the
+        # exact weighted median is 100. The 100 equally-weighted low values put
+        # the rank exactly on a bucket boundary; allow one extra bucket of
+        # tolerance for that degenerate tie while keeping the summary statistics
+        # exact.
+        data_median = 100
         sketch_median = sketch.get_quantile_value(0.5)
         err = abs(sketch_median - data_median)
-        assert err - TEST_REL_ACC * abs(data_median) <= 1e-15
+        assert err - 2 * TEST_REL_ACC * abs(data_median) <= 1e-15
         assert sketch.num_values == pytest.approx(110 * 2)
         assert sketch.sum == pytest.approx(5445 + 11000)
         assert sketch.avg == pytest.approx(74.75)
+
+    def test_weighted_scale_invariance(self):
+        """Uniformly scaling (or normalizing) all weights must preserve the
+        quantiles of the same group of observations."""
+        rng = np.random.RandomState(0)
+        values = rng.lognormal(mean=2.0, sigma=1.2, size=2000)
+        weights = rng.uniform(0.01, 10.0, size=2000)
+        scales = [1.0, 1e-3, 1e-9, 1e-12, 1e3, 1e9]
+
+        reference = self._new_dd_sketch()
+        for value, weight in zip(values, weights):
+            reference.add(float(value), float(weight))
+        reference_quantiles = [reference.get_quantile_value(q) for q in TEST_QUANTILES]
+
+        for scale in scales:
+            sketch = self._new_dd_sketch()
+            for value, weight in zip(values, weights):
+                sketch.add(float(value), float(weight * scale))
+            for quantile, expected in zip(TEST_QUANTILES, reference_quantiles):
+                assert sketch.get_quantile_value(quantile) == pytest.approx(
+                    expected, rel=2 * TEST_REL_ACC
+                )
+
+    def test_weighted_quantile_accuracy(self):
+        """Weighted quantiles stay within the configured relative accuracy of
+        the exact weighted quantile."""
+        rng = np.random.RandomState(1)
+        values = np.concatenate(
+            [
+                rng.lognormal(mean=3.0, sigma=1.0, size=3000),
+                -rng.uniform(1.0, 200.0, size=1000),
+                np.zeros(500),
+            ]
+        )
+        weights = rng.gamma(shape=2.0, scale=3.0, size=values.shape[0]) + 0.001
+
+        sketch = self._new_dd_sketch()
+        for value, weight in zip(values, weights):
+            sketch.add(float(value), float(weight))
+
+        dataset = EmptyDataset(0)
+        dataset.data = list(values)
+        dataset.size = values.shape[0]
+        for quantile in TEST_QUANTILES:
+            sketch_q = sketch.get_quantile_value(quantile)
+            exact_q = dataset.weighted_quantile(quantile, weights)
+            if exact_q == 0:
+                assert sketch_q == 0
+            else:
+                assert abs(sketch_q - exact_q) / abs(exact_q) <= TEST_REL_ACC + 1e-12
+
+    def test_weighted_quantiles_not_collapsed_to_minimum(self):
+        """Regression test: tiny scaled weights used to push every quantile to
+        the minimum value."""
+        for scale in (1.0, 1e-6, 1e-9, 1e-12):
+            sketch = self._new_dd_sketch()
+            for value in range(1, 101):
+                sketch.add(float(value), weight=scale)
+            median = sketch.get_quantile_value(0.5)
+            assert median == pytest.approx(50.0, rel=2 * TEST_REL_ACC)
+            assert sketch.get_quantile_value(0.99) == pytest.approx(
+                99.0, rel=2 * TEST_REL_ACC
+            )
 
     def test_merge_equal(self):
         """Test merging equal-sized DDSketches"""

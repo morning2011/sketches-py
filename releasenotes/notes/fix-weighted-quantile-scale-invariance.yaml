@@ -1,0 +1,11 @@
+---
+fixes:
+  - |
+    Fix weighted quantile queries so that uniformly scaling or normalizing the
+    weights of the same observations no longer shifts the computed quantiles.
+    Quantile ranks are now derived from cumulative weights (``quantile *
+    count``) instead of an integer ``count - 1`` rank, and store rank lookups
+    compare cumulative weights rather than integer indices. Previously,
+    shrinking the weights could push ranks below zero and make every quantile
+    collapse toward the minimum value. All store variants keep their configured
+    relative accuracy whenever their bin limit is not exceeded.

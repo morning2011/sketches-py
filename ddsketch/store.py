@@ -1,6 +1,5 @@
 from __future__ import division
 
-
 # Unless explicitly stated otherwise all files in this repository are licensed
 # under the Apache License 2.0.
 # This product includes software developed at Datadog (https://www.datadoghq.com/).
@@ -16,13 +15,11 @@ import abc
 import math
 import typing
 
-
 if typing.TYPE_CHECKING:
     from typing import List  # noqa: F401
     from typing import Optional  # noqa: F401
 
 import six
-
 
 CHUNK_SIZE = 128
 
@@ -91,15 +88,25 @@ class Store(six.with_metaclass(abc.ABCMeta)):
         # type: (float, bool) -> int
         """Return the key for the value at given rank.
 
-        E.g., if the non-zero bins are [1, 1] for keys a, b with no offset
+        Ranks are expressed in the same (possibly fractional) unit as the bin
+        weights, so this works for both unit-weight and weighted data. The
+        comparison is based on cumulative weights rather than integer indices,
+        which makes the result invariant under any uniform rescaling of the
+        weights.
 
-        if lower = True:
-             key_at_rank(x) = a for x in [0, 1)
-             key_at_rank(x) = b for x in [1, 2)
+        * ``lower=True`` (bins scanned from the smallest value upward, e.g. the
+          positive store): return the first non-empty bin whose cumulative
+          weight is strictly greater than ``rank``.
+        * ``lower=False`` (bins scanned from the largest value downward, e.g.
+          the negative store): return the first non-empty bin whose cumulative
+          weight is greater than or equal to ``rank``.
 
-        if lower = False:
-             key_at_rank(x) = a for x in (-1, 0]
-             key_at_rank(x) = b for x in (0, 1]
+        With non-empty bins of weight 1 at keys a, b and no offset:
+
+        * lower=True: ``key_at_rank(x) = a`` for ``x in [0, 1)``, ``b`` for
+          ``x in [1, 2)``
+        * lower=False: ``key_at_rank(x) = a`` for ``x in (-1, 1]``, ``b`` for
+          ``x in (1, 2]``
         """
 
     @abc.abstractmethod
@@ -235,8 +242,12 @@ class DenseStore(Store):
         # type: (float, bool) -> int
         running_ct = 0.0
         for i, bin_ct in enumerate(self.bins):
+            if bin_ct == 0.0:
+                # Empty bins never contain the sought value; skipping them also
+                # makes lower=False robust against leading empty bins.
+                continue
             running_ct += bin_ct
-            if (lower and running_ct > rank) or (not lower and running_ct >= rank + 1):
+            if (lower and running_ct > rank) or (not lower and running_ct >= rank):
                 return i + self.offset
 
         return self.max_key

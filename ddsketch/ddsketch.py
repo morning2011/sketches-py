@@ -34,13 +34,14 @@ DDSketch implementations are also available in:
 <a href="https://github.com/DataDog/sketches-py/">Python</a>
 <a href="https://github.com/DataDog/sketches-js/">JavaScript</a>
 """
+
+import math
 import typing
 
 from .mapping import LogarithmicMapping
 from .store import CollapsingHighestDenseStore
 from .store import CollapsingLowestDenseStore
 from .store import DenseStore
-
 
 if typing.TYPE_CHECKING:
     from typing import Optional  # noqa: F401
@@ -160,6 +161,11 @@ class BaseDDSketch(object):
         # type: (float) -> Optional[float]
         """Return the approximate value at the specified quantile.
 
+        The rank of the sought value is the weighted rank ``quantile * count``.
+        Because every rank and every bin weight is multiplied by the same total
+        weight, uniformly scaling all weights (e.g. normalizing them) leaves the
+        selected bin, and hence the returned quantile, unchanged.
+
         Args:
             quantile (float): 0 <= q <=1
 
@@ -169,9 +175,24 @@ class BaseDDSketch(object):
         if quantile < 0 or quantile > 1 or self._count == 0:
             return None
 
-        rank = quantile * (self._count - 1)
+        # The sought rank is the weighted rank ``quantile * count``. Both this
+        # rank and every bin weight are expressed in the same unit, so uniformly
+        # scaling all weights (e.g. normalizing them) leaves the selected bin,
+        # and hence the returned quantile, unchanged.
+        #
+        # At quantile 1 the rank equals the total weight, which the cumulative
+        # comparisons (a strictly-greater test when scanning upward and the
+        # store boundary checks) never reach, causing the lookup to fall
+        # through to an empty store. Clamp the rank to the float immediately
+        # below the total weight; this single-unit-in-the-last-place nudge is
+        # far smaller than any representable bin weight, so it never changes
+        # the selected non-empty bin at any weight scale.
+        rank = quantile * self._count
+        if rank >= self._count:
+            rank = math.nextafter(self._count, -math.inf)
+
         if rank < self._negative_store.count:
-            reversed_rank = self._negative_store.count - rank - 1
+            reversed_rank = self._negative_store.count - rank
             key = self._negative_store.key_at_rank(reversed_rank, lower=False)
             quantile_value = -self._mapping.value(key)
         elif rank < self._zero_count + self._negative_store.count:

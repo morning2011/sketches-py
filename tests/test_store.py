@@ -16,7 +16,6 @@ from ddsketch.store import CollapsingHighestDenseStore
 from ddsketch.store import CollapsingLowestDenseStore
 from ddsketch.store import DenseStore
 
-
 TEST_BIN_LIMIT = [1, 20, 1000]
 EXTREME_MAX = sys.maxsize
 EXTREME_MIN = -sys.maxsize - 1
@@ -169,23 +168,67 @@ class TestDenseStore(BaseTestStore, TestCase):
         self._test_values(store, flat_values)
 
     def test_key_at_rank(self):
-        """Test that key_at_rank properly handles decimal ranks"""
+        """Test that key_at_rank handles decimal (fractional) ranks using
+        cumulative weights rather than integer indices."""
         store = DenseStore()
         store.add(4)
         store.add(10)
         store.add(100)
+        # Cumulative weights: [1, 2, 3].
+        # lower=True: first bin whose cumulative weight is strictly > rank.
         assert store.key_at_rank(0) == 4
-        assert store.key_at_rank(1) == 10
-        assert store.key_at_rank(2) == 100
-        assert store.key_at_rank(0, lower=False) == 4
-        assert store.key_at_rank(1, lower=False) == 10
-        assert store.key_at_rank(2, lower=False) == 100
         assert store.key_at_rank(0.5) == 4
+        assert store.key_at_rank(1) == 10
         assert store.key_at_rank(1.5) == 10
+        assert store.key_at_rank(2) == 100
         assert store.key_at_rank(2.5) == 100
+        # lower=False: first bin whose cumulative weight is >= rank.
         assert store.key_at_rank(-0.5, lower=False) == 4
+        assert store.key_at_rank(0.5, lower=False) == 4
+        assert store.key_at_rank(1, lower=False) == 4
+        assert store.key_at_rank(1.5, lower=False) == 10
+        assert store.key_at_rank(2, lower=False) == 10
+        assert store.key_at_rank(3, lower=False) == 100
+
+    def test_key_at_rank_weighted(self):
+        """Test that key_at_rank handles fractional, rescalable weights"""
+        store = DenseStore()
+        store.add(4, 0.25)
+        store.add(10, 0.25)
+        store.add(100, 0.5)
+        # Cumulative weights: [0.25, 0.5, 1.0]
+        assert store.key_at_rank(0.0) == 4
+        assert store.key_at_rank(0.25) == 10
+        assert store.key_at_rank(0.49) == 10
+        assert store.key_at_rank(0.5) == 100
+        assert store.key_at_rank(1.0) == 100
+        assert store.key_at_rank(0.0, lower=False) == 4
+        assert store.key_at_rank(0.25, lower=False) == 4
         assert store.key_at_rank(0.5, lower=False) == 10
-        assert store.key_at_rank(1.5, lower=False) == 100
+        assert store.key_at_rank(1.0, lower=False) == 100
+
+        # Uniformly scaling all weights must not change the selected keys.
+        scaled = DenseStore()
+        scaled.add(4, 0.25e-9)
+        scaled.add(10, 0.25e-9)
+        scaled.add(100, 0.5e-9)
+        for rank in (0.0, 0.25, 0.49, 0.5, 1.0):
+            assert scaled.key_at_rank(rank * 1e-9) == store.key_at_rank(rank)
+            assert scaled.key_at_rank(rank * 1e-9, lower=False) == store.key_at_rank(
+                rank, lower=False
+            )
+
+    def test_key_at_rank_empty_leading_bins(self):
+        """Empty leading bins must not be mistaken for the rank's bin"""
+        store = DenseStore()
+        # Bins at keys 4 (empty) then 5 and 9 (one unit each).
+        store.add(9)
+        store._get_index(4)
+        store.add(5)
+        assert store.bins[4 - store.offset] == 0.0
+        assert store.key_at_rank(0, lower=False) == 5
+        assert store.key_at_rank(1.0, lower=False) == 5
+        assert store.key_at_rank(1.0) == 9
 
     def test_extreme_values(self):
         """Override. DenseStore is not meant to be used with values that are extremely

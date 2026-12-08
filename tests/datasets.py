@@ -32,6 +32,35 @@ class Dataset(six.with_metaclass(abc.ABCMeta)):
         rank = int(q * (self.size - 1))
         return self.data[rank]
 
+    def weighted_quantile(self, q, weights=None):
+        """Return the exact weighted quantile for the fraction-of-total-weight
+        convention used by the sketch.
+
+        Every value is mapped to a bucket whose weight is accumulated; the
+        quantile is the first value (in ascending order) whose cumulative
+        normalized weight is strictly greater than ``q``. Uniformly scaling all
+        weights leaves this value unchanged, which matches the sketch's
+        scale-invariant behavior.
+        """
+        values = np.asarray(self.data, dtype=float)
+        if weights is None:
+            weights = np.ones(values.shape[0], dtype=float)
+        else:
+            weights = np.asarray(weights, dtype=float)
+
+        order = np.argsort(values, kind="stable")
+        sorted_values = values[order]
+        sorted_weights = weights[order]
+        total_weight = sorted_weights.sum()
+        target = q * total_weight
+
+        cumulative = 0.0
+        for value, weight in zip(sorted_values, sorted_weights):
+            cumulative += weight
+            if cumulative > target:
+                return float(value)
+        return float(sorted_values[-1])
+
     @property
     def sum(self):  # noqa: A003
         return np.sum(self.data)

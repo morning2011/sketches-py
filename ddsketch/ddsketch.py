@@ -187,6 +187,13 @@ class BaseDDSketch(object):
         # type: (BaseDDSketch) -> None
         """Merge the given sketch into this one. After this operation, this sketch
         encodes the values that were added to both this and the input sketch.
+
+        The two sketches need not use the same index mapping: as long as
+        their relative accuracy is the same (i.e. their ``gamma`` is
+        equal), every bin of the input sketch is translated through the two
+        mappings before being added to this sketch's stores. Merging
+        sketches whose keys use a different mapping offset or a different
+        interpolation therefore no longer silently misaligns buckets.
         """
         if not self._mergeable(sketch):
             raise ValueError(
@@ -197,13 +204,32 @@ class BaseDDSketch(object):
         if sketch.count == 0:
             return
 
-        if self._count == 0:
-            self._copy(sketch)
-            return
-
-        # Merge the stores
-        self._store.merge(sketch._store)
-        self._negative_store.merge(sketch._negative_store)
+        # Merge the stores. Bin keys only identify the same values when the
+        # two sketches use the same mapping. Otherwise the keys must be
+        # translated before being added to this sketch's stores.
+        if self._same_mapping(sketch):
+            self._store.merge(sketch._store)
+            self._negative_store.merge(sketch._negative_store)
+        else:
+            integer_shift = self._integer_offset_shift(sketch)
+            if integer_shift is not None:
+                # Same interpolation with an integer offset difference: every
+                # key is shifted by the same constant, an exact translation.
+                self._shift_store(self._store, sketch._store, integer_shift)
+                self._shift_store(
+                    self._negative_store,
+                    sketch._negative_store,
+                    integer_shift,
+                )
+            else:
+                self._merge_mapped_store(
+                    self._store, sketch._store, sketch._mapping
+                )
+                self._merge_mapped_store(
+                    self._negative_store,
+                    sketch._negative_store,
+                    sketch._mapping,
+                )
         self._zero_count += sketch._zero_count
 
         # Merge summary stats
@@ -213,6 +239,53 @@ class BaseDDSketch(object):
             self._min = sketch._min
         if sketch._max > self._max:
             self._max = sketch._max
+
+    def _same_mapping(self, sketch):
+        # type: (BaseDDSketch) -> bool
+        """Two sketches share the same key mapping if they use the same
+        interpolation and the same index offset. In that case their bin keys
+        are directly comparable and the stores can be merged bucket by bucket.
+        """
+        return (
+            type(self._mapping) is type(sketch._mapping)
+            and self._mapping._offset == sketch._mapping._offset
+        )
+
+    def _integer_offset_shift(self, sketch):
+        # type: (BaseDDSketch) -> Optional[int]
+        """Return the constant key shift between two identically-interpolated
+        mappings when their offset difference is an integer, else ``None``.
+
+        An integer shift maps every source bin onto exactly one target bin of
+        the same value range, so the translation is both exact and cheap.
+        """
+        if type(self._mapping) is not type(sketch._mapping):
+            return None
+        delta = self._mapping._offset - sketch._mapping._offset
+        shift = int(round(delta))
+        if shift == delta:
+            return shift
+        return None
+
+    def _shift_store(self, store, other_store, shift):
+        # type: (Store, Store, int) -> None
+        """Merge ``other_store`` into ``store``, adding ``shift`` to every key.
+
+        Going through ``add`` keeps collapsing stores correct.
+        """
+        for key, count in other_store.iter_bins():
+            store.add(key + shift, count)
+
+    def _merge_mapped_store(self, store, other_store, other_mapping):
+        # type: (Store, Store, KeyMapping) -> None
+        """Merge the bins of another store into ``store``, translating every
+        bin key from ``other_mapping`` into the key space of this sketch's
+        mapping. Going through the store's ``add`` method also ensures that
+        collapsing stores collapse the translated bins in the right place.
+        """
+        for key, count in other_store.iter_bins():
+            mapped_key = self._mapping.key(other_mapping.value(key))
+            store.add(mapped_key, count)
 
     def _mergeable(self, other):
         # type: (BaseDDSketch) -> bool

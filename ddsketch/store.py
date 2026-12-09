@@ -103,6 +103,17 @@ class Store(six.with_metaclass(abc.ABCMeta)):
         """
 
     @abc.abstractmethod
+    def iter_bins(self):
+        # type: () -> typing.Iterator[typing.Tuple[int, float]]
+        """Yield the (key, count) pairs of the non-empty bins.
+
+        The yielded keys are the actual store keys, independent of the
+        store's internal offset and bin layout. This makes it possible to
+        re-ingest the bins of a store into another one that uses a
+        different mapping, without the two stores sharing an offset.
+        """
+
+    @abc.abstractmethod
     def merge(self, store):
         # type: (Store) -> None
         """Merge another store into this one. This should be equivalent as running the
@@ -240,6 +251,13 @@ class DenseStore(Store):
                 return i + self.offset
 
         return self.max_key
+
+    def iter_bins(self):
+        # type: () -> typing.Iterator[typing.Tuple[int, float]]
+        """Yield the (key, count) pairs of the non-empty bins."""
+        for index, bin_count in enumerate(self.bins):
+            if bin_count != 0:
+                yield index + self.offset, bin_count
 
     def merge(self, store):  # type: ignore[override]
         # type: (DenseStore) -> None

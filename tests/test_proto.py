@@ -4,6 +4,7 @@ from unittest import TestCase
 import pytest
 import six
 
+from ddsketch.ddsketch import DDSketch
 from ddsketch.mapping import CubicallyInterpolatedMapping
 from ddsketch.mapping import LinearlyInterpolatedMapping
 from ddsketch.mapping import LogarithmicMapping
@@ -86,3 +87,64 @@ class TestDDSketchProto(TestDDSketch, TestCase):
 
     def test_consistent_merge(self):
         """Override."""
+
+
+class TestDDSketchProtoOffsetRoundTrip(TestCase):
+    """Serialization must preserve bin counts, index offsets and zero values."""
+
+    def test_round_trip_preserves_bins_and_offset(self):
+        from ddsketch.ddsketch import BaseDDSketch
+        from ddsketch.store import DenseStore
+
+        mapping = LogarithmicMapping(0.01, offset=6.0)
+        sketch = BaseDDSketch(
+            mapping=mapping,
+            store=DenseStore(),
+            negative_store=DenseStore(),
+            zero_count=0.0,
+        )
+        for value in (-50.0, -1.0, 0.0, 0.0, 0.0, 1.0, 2.0, 100.0):
+            sketch.add(value)
+        restored = DDSketchProto.from_proto(DDSketchProto.to_proto(sketch))
+        assert restored.count == sketch.count
+        assert restored._zero_count == 3.0
+        assert restored._mapping._offset == 6.0
+        assert list(restored._store.iter_bins()) == list(sketch._store.iter_bins())
+        assert list(restored._negative_store.iter_bins()) == list(
+            sketch._negative_store.iter_bins()
+        )
+
+    def test_round_trip_zero_only_sketch(self):
+        sketch = DDSketch(0.01)
+        for _ in range(7):
+            sketch.add(0.0)
+        restored = DDSketchProto.from_proto(DDSketchProto.to_proto(sketch))
+        assert restored.count == 7
+        assert restored._zero_count == 7.0
+        assert restored.get_quantile_value(0.5) == 0
+
+    def test_round_trip_empty_sketch(self):
+        sketch = DDSketch(0.01)
+        restored = DDSketchProto.from_proto(DDSketchProto.to_proto(sketch))
+        assert restored.count == 0
+        assert restored.get_quantile_value(0.5) is None
+
+    def test_deserialized_different_offset_merges(self):
+        from ddsketch.ddsketch import BaseDDSketch
+        from ddsketch.store import DenseStore
+
+        source = BaseDDSketch(
+            mapping=LogarithmicMapping(0.01, offset=6.0),
+            store=DenseStore(),
+            negative_store=DenseStore(),
+            zero_count=0.0,
+        )
+        for value in range(1, 1001):
+            source.add(float(value))
+        restored_source = DDSketchProto.from_proto(DDSketchProto.to_proto(source))
+        target = DDSketch(0.01)
+        target.merge(restored_source)
+        assert target.count == 1000
+        assert target.get_quantile_value(0.9) == pytest.approx(
+            restored_source.get_quantile_value(0.9), rel=0.025
+        )

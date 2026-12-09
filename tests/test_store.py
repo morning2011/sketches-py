@@ -131,9 +131,40 @@ class BaseTestStore(six.with_metaclass(abc.ABCMeta)):
         store.copy(new_store)
         assert store.count == 1
 
+    def test_iter_bins_empty(self):
+        """An empty store yields no bins."""
+        assert list(self._new_store().iter_bins()) == []
+
+    def test_iter_bins_keys_are_absolute(self):
+        """iter_bins yields actual keys, regardless of the internal offset."""
+        store = self._new_store()
+        for key in (3, 5, 8):
+            store.add(key, 2.0)
+        assert sorted(store.iter_bins()) == [(3, 2.0), (5, 2.0), (8, 2.0)]
+
+    def test_iter_bins_reingest_with_different_offset(self):
+        """Bins enumerated by iter_bins can be re-ingested into a store that
+        uses a different internal offset without losing any count."""
+        source = self._new_store()
+        for key in range(10):
+            source.add(key, float(key + 1))
+        target = DenseStore()
+        for key, count in source.iter_bins():
+            target.add(key + 7, count)
+        assert target.count == source.count
+        for key, count in source.iter_bins():
+            assert target.bins[key + 7 - target.offset] == count
+
+    @abc.abstractmethod
+    def _new_store(self):
+        """Return a fresh empty store of the tested type."""
+
 
 class TestDenseStore(BaseTestStore, TestCase):
     """Class for testing the DenseStore class"""
+
+    def _new_store(self):
+        return DenseStore()
 
     def _test_values(self, store, values):
         counter = Counter(values)
@@ -203,6 +234,9 @@ class TestDenseStore(BaseTestStore, TestCase):
 class TestCollapsingLowestDenseStore(BaseTestStore, TestCase):
     """Class for testing the CollapsingLowestDenseStore class"""
 
+    def _new_store(self):
+        return CollapsingLowestDenseStore(1000)
+
     def _test_values(self, store, values):
         counter = Counter(values)
         expected_total_count = sum(counter.values())
@@ -243,6 +277,9 @@ class TestCollapsingLowestDenseStore(BaseTestStore, TestCase):
 
 class TestCollapsingHighestDenseStore(BaseTestStore, TestCase):
     """Class for testing the CollapsingHighestDenseStore class"""
+
+    def _new_store(self):
+        return CollapsingHighestDenseStore(1000)
 
     def _test_values(self, store, values):
         counter = Counter(values)

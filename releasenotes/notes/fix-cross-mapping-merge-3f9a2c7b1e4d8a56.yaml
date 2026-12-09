@@ -1,0 +1,15 @@
+---
+fixes:
+  - |
+    Fix ``DDSketch.merge`` so that sketches using index mappings with
+    different offsets or interpolations no longer silently distort quantile
+    estimates. Bin keys are now translated through the two mappings instead
+    of being merged bucket by bucket. Same-mapping merges are unchanged and
+    remain bucket-for-bucket identical; integer offset shifts are translated
+    exactly. Empty and non-empty sketches can both receive data from any
+    same-``gamma`` mapping, and counts and zero values are preserved through
+    merging and protobuf serialization.
+features:
+  - |
+    Add ``Store.iter_bins`` to enumerate the ``(key, count)`` pairs of the
+    non-empty bins using their absolute store keys.
